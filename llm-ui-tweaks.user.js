@@ -2,7 +2,7 @@
 // @name         Auto RTL/LTR BiDi, Vazirmatn & AI Studio UI Fixes
 // @namespace    bidi-auto-direction-fix
 // @version      3.0.3
-// @description  First-strong-letter BiDi directionality, Vazirmatn font strictly for Persian text, AI Studio Run settings guard, and Firefox UI performance optimizations for Google AI Studio.
+// @description  First-strong-letter BiDi directionality and Persian-only Vazirmatn font for Google AI Studio, Gemini, and Together AI, plus a Run settings guard and Firefox UI performance fixes for AI Studio.
 // @match        https://aistudio.google.com/*
 // @match        https://gemini.google.com/*
 // @match        https://together.ai/*
