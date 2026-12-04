@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Auto RTL/LTR BiDi, Vazirmatn & AI Studio UI Fixes
 // @namespace    bidi-auto-direction-fix
-// @version      3.0.0
+// @version      3.0.1
 // @description  First-strong-letter BiDi directionality, Vazirmatn font strictly for Persian text, AI Studio Run settings guard, and Firefox UI performance optimizations for Google AI Studio.
 // @match        https://aistudio.google.com/*
 // @match        https://gemini.google.com/*
@@ -42,7 +42,6 @@
   const FONT_STYLE_ID = 'userscript-vazirmatn-font-face-style';
   const PERF_STYLE_ID = 'userscript-aistudio-perf-style';
   const PERF_PILL_ID = 'aistudio-perf-pill';
-  const FAST_INPUT_OVERLAY_ID = 'aistudio-fast-input-overlay';
 
   const CHAT_CONTENT_SELECTOR = [
     'ms-cmark-node', 'ms-text-chunk', 'ms-chat-turn',
@@ -167,12 +166,6 @@
       pointer-events: none !important;
     }
 
-    /* Prompt input isolation without contain:size so autosizing still works */
-    html[data-aistudio-perf="1"] ms-prompt-input-wrapper textarea,
-    html[data-aistudio-perf="1"] ms-autosize-textarea textarea {
-      contain: layout paint style !important;
-    }
-
     /* Minimal floating pill */
     #${PERF_PILL_ID} {
       position: fixed;
@@ -213,80 +206,6 @@
       background: #1b4b36;
       border-color: #2f7d5b;
       color: #d7f5e6;
-    }
-
-    /* Opt-in detached zero-lag prompt overlay */
-    #${FAST_INPUT_OVERLAY_ID} {
-      position: fixed;
-      bottom: 44px;
-      left: 12px;
-      width: min(640px, calc(100vw - 24px));
-      z-index: 2147483001;
-      display: none;
-      flex-direction: column;
-      gap: 6px;
-      padding: 8px;
-      border-radius: 8px;
-      background: #1e1f22;
-      color: #e3e3e3;
-      border: 1px solid #45494e;
-      font-family: system-ui, -apple-system, sans-serif;
-      font-size: 12px;
-      direction: ltr;
-    }
-
-    #${FAST_INPUT_OVERLAY_ID}[data-open="1"] {
-      display: flex;
-    }
-
-    #${FAST_INPUT_OVERLAY_ID} .aistudio-fast-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 11px;
-      color: #b5bac1;
-    }
-
-    #${FAST_INPUT_OVERLAY_ID} textarea {
-      width: 100%;
-      min-height: 120px;
-      max-height: 45vh;
-      resize: vertical;
-      box-sizing: border-box;
-      padding: 8px;
-      border-radius: 6px;
-      border: 1px solid #45494e;
-      background: #111214;
-      color: #f2f3f5;
-      font-size: 14px;
-      line-height: 1.5;
-      outline: none;
-      unicode-bidi: plaintext;
-      text-align: start;
-    }
-
-    #${FAST_INPUT_OVERLAY_ID} .aistudio-fast-actions {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 6px;
-    }
-
-    #${FAST_INPUT_OVERLAY_ID} button {
-      background: #2b2d31;
-      color: #e3e3e3;
-      border: 1px solid #45494e;
-      border-radius: 4px;
-      padding: 4px 10px;
-      font-size: 12px;
-      cursor: pointer;
-    }
-
-    #${FAST_INPUT_OVERLAY_ID} button.aistudio-fast-primary {
-      background: #1a73e8;
-      border-color: #1a73e8;
-      color: #ffffff;
     }
   `;
 
@@ -1685,7 +1604,6 @@
     }
 
     let showAllTurns = false;
-    let fastInputOpen = false;
     let sidebarHandled = false;
     let sidebarAttempts = 0;
     let lastUserScrollAt = 0;
@@ -1695,9 +1613,6 @@
     let pillEl = null;
     let perfBtn = null;
     let turnsBtn = null;
-    let fastBtn = null;
-    let overlayEl = null;
-    let overlayTextarea = null;
 
     function injectPerfStyle() {
       const target = document.head || document.documentElement;
@@ -1850,183 +1765,6 @@
       requestAnimationFrame(updateTurnVirtualization);
     }
 
-    function findNativePromptInput() {
-      const selectors = [
-        'ms-prompt-input-wrapper textarea',
-        'ms-autosize-textarea textarea',
-        'textarea[aria-label*="prompt" i]',
-        'textarea[placeholder*="Start typing" i]',
-        'textarea[placeholder*="Type something" i]'
-      ];
-      for (let i = 0; i < selectors.length; i++) {
-        const list = document.querySelectorAll(selectors[i]);
-        for (let j = 0; j < list.length; j++) {
-          const el = list[j];
-          if (el.closest(`#${FAST_INPUT_OVERLAY_ID}`)) continue;
-          const rect = el.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) return el;
-        }
-      }
-      const all = document.querySelectorAll('main textarea');
-      for (let i = 0; i < all.length; i++) {
-        const el = all[i];
-        if (el.closest(`#${FAST_INPUT_OVERLAY_ID}`)) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.width > 80 && rect.height > 20) return el;
-      }
-      return null;
-    }
-
-    function syncTextToNative(text) {
-      const nativeInput = findNativePromptInput();
-      if (!nativeInput) return false;
-      const proto = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
-      if (proto && typeof proto.set === 'function') {
-        proto.set.call(nativeInput, text);
-      } else {
-        nativeInput.value = text;
-      }
-      nativeInput.dispatchEvent(new InputEvent('input', {
-        bubbles: true,
-        cancelable: true,
-        data: text,
-        inputType: 'insertText'
-      }));
-      nativeInput.dispatchEvent(new Event('change', { bubbles: true }));
-      processElement(nativeInput, false);
-      return true;
-    }
-
-    function findNativeRunButton() {
-      const selectors = [
-        'ms-run-button button',
-        'ms-prompt-input-wrapper button[type="submit"]',
-        'button[aria-label="Run"]',
-        'button[aria-label*="Run prompt" i]',
-        'button[aria-label*="Send" i]'
-      ];
-      for (let i = 0; i < selectors.length; i++) {
-        const btns = document.querySelectorAll(selectors[i]);
-        for (let j = 0; j < btns.length; j++) {
-          const btn = btns[j];
-          if (btn.closest(`#${FAST_INPUT_OVERLAY_ID}`) || btn.closest(`#${PERF_PILL_ID}`)) continue;
-          if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
-          const rect = btn.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) return btn;
-        }
-      }
-      return null;
-    }
-
-    function ensureOverlay() {
-      if (overlayEl && overlayEl.isConnected) return;
-      if (!document.body) return;
-
-      overlayEl = document.createElement('div');
-      overlayEl.id = FAST_INPUT_OVERLAY_ID;
-      overlayEl.className = 'aistudio-perf-ignore';
-
-      const header = document.createElement('div');
-      header.className = 'aistudio-fast-header';
-
-      const title = document.createElement('span');
-      title.textContent = 'Fast Detached Input (Ctrl+Enter: Send, Esc: Sync & Close)';
-
-      const closeBtn = document.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.textContent = 'Close';
-      closeBtn.addEventListener('click', () => {
-        if (overlayTextarea) syncTextToNative(overlayTextarea.value);
-        setFastInputOpen(false);
-      });
-
-      header.appendChild(title);
-      header.appendChild(closeBtn);
-
-      overlayTextarea = document.createElement('textarea');
-      overlayTextarea.setAttribute('dir', 'auto');
-      overlayTextarea.setAttribute('placeholder', 'Type here with zero UI lag...');
-      overlayTextarea.addEventListener('input', () => {
-        applyPersianFont(overlayTextarea, isPersianString(overlayTextarea.value));
-      });
-      overlayTextarea.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          syncTextToNative(overlayTextarea.value);
-          setFastInputOpen(false);
-          return;
-        }
-        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-          e.preventDefault();
-          sendFromOverlay();
-        }
-      });
-
-      const actions = document.createElement('div');
-      actions.className = 'aistudio-fast-actions';
-
-      const syncBtn = document.createElement('button');
-      syncBtn.type = 'button';
-      syncBtn.textContent = 'Sync to Prompt';
-      syncBtn.addEventListener('click', () => {
-        syncTextToNative(overlayTextarea.value);
-      });
-
-      const sendBtn = document.createElement('button');
-      sendBtn.type = 'button';
-      sendBtn.className = 'aistudio-fast-primary';
-      sendBtn.textContent = 'Sync & Run';
-      sendBtn.addEventListener('click', () => {
-        sendFromOverlay();
-      });
-
-      actions.appendChild(syncBtn);
-      actions.appendChild(sendBtn);
-
-      overlayEl.appendChild(header);
-      overlayEl.appendChild(overlayTextarea);
-      overlayEl.appendChild(actions);
-      document.body.appendChild(overlayEl);
-    }
-
-    function sendFromOverlay() {
-      if (!overlayTextarea) return;
-      const text = overlayTextarea.value;
-      if (!syncTextToNative(text)) return;
-
-      requestAnimationFrame(() => {
-        setTimeout(() => {
-          const runBtn = findNativeRunButton();
-          if (runBtn) {
-            runBtn.click();
-            overlayTextarea.value = '';
-            applyPersianFont(overlayTextarea, false);
-            setFastInputOpen(false);
-          }
-        }, 30);
-      });
-    }
-
-    function setFastInputOpen(nextOpen) {
-      fastInputOpen = nextOpen;
-      if (fastBtn) {
-        fastBtn.setAttribute('data-active', fastInputOpen ? '1' : '0');
-      }
-      if (!fastInputOpen) {
-        if (overlayEl) overlayEl.removeAttribute('data-open');
-        return;
-      }
-      ensureOverlay();
-      if (!overlayEl || !overlayTextarea) return;
-      const nativeInput = findNativePromptInput();
-      if (nativeInput && nativeInput.value && !overlayTextarea.value) {
-        overlayTextarea.value = nativeInput.value;
-        applyPersianFont(overlayTextarea, isPersianString(overlayTextarea.value));
-      }
-      overlayEl.setAttribute('data-open', '1');
-      overlayTextarea.focus();
-    }
-
     function ensureFloatingPill() {
       if (!document.body) return;
       if (pillEl && pillEl.isConnected) return;
@@ -2055,17 +1793,8 @@
         scheduleTurnVirtualization();
       });
 
-      fastBtn = document.createElement('button');
-      fastBtn.type = 'button';
-      fastBtn.textContent = 'Fast Input';
-      fastBtn.setAttribute('data-active', fastInputOpen ? '1' : '0');
-      fastBtn.addEventListener('click', () => {
-        setFastInputOpen(!fastInputOpen);
-      });
-
       pillEl.appendChild(perfBtn);
       pillEl.appendChild(turnsBtn);
-      pillEl.appendChild(fastBtn);
       document.body.appendChild(pillEl);
 
       applyPerfFlag();
@@ -2170,7 +1899,6 @@
     document.addEventListener('input', (e) => {
       let target = e.target;
       if (!target || target.nodeType !== Node.ELEMENT_NODE) return;
-      if (IS_AISTUDIO && target.closest(`#${FAST_INPUT_OVERLAY_ID}`)) return;
       if (target.isContentEditable) {
         while (target.parentElement && target.parentElement.isContentEditable) {
           target = target.parentElement;
