@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Auto RTL/LTR BiDi, Vazirmatn & AI Studio UI Fixes
 // @namespace    bidi-auto-direction-fix
-// @version      2.5.0
-// @description  First-strong-letter BiDi directionality (with inline-code skip, RTL-majority fallback, and sidebar inset preservation) and Vazirmatn font strictly for Persian text on Google AI Studio, Google Gemini, and Together AI, plus keeping AI Studio's Run settings panel closed when saving new chats.
+// @version      3.0.0
+// @description  First-strong-letter BiDi directionality, Vazirmatn font strictly for Persian text, AI Studio Run settings guard, and Firefox UI performance optimizations for Google AI Studio.
 // @match        https://aistudio.google.com/*
 // @match        https://gemini.google.com/*
 // @match        https://together.ai/*
@@ -17,6 +17,8 @@
 
 (function () {
   'use strict';
+
+  const IS_AISTUDIO = location.hostname === 'aistudio.google.com';
 
   // First actual Unicode letter (\p{L}): skips digits (0-9, ٠-٩, ۰-۹), signs, punctuation, whitespace, emojis.
   const FIRST_LETTER_RE = /\p{L}/u;
@@ -38,6 +40,10 @@
 
   const STYLE_ID = 'userscript-bidi-auto-fix-style';
   const FONT_STYLE_ID = 'userscript-vazirmatn-font-face-style';
+  const PERF_STYLE_ID = 'userscript-aistudio-perf-style';
+  const PERF_PILL_ID = 'aistudio-perf-pill';
+  const FAST_INPUT_OVERLAY_ID = 'aistudio-fast-input-overlay';
+
   const CHAT_CONTENT_SELECTOR = [
     'ms-cmark-node', 'ms-text-chunk', 'ms-chat-turn',
     'message-content', 'model-response', 'model-thoughts',
@@ -108,6 +114,182 @@
     }
   `;
 
+  const PERF_CSS_RULES = `
+    /* Disable heavy GPU compositing, blurs, shadows, and continuous animations on aistudio.google.com */
+    html[data-aistudio-perf="1"] *,
+    html[data-aistudio-perf="1"] *::before,
+    html[data-aistudio-perf="1"] *::after {
+      animation-duration: 0.001ms !important;
+      animation-delay: 0s !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      transition-delay: 0s !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      box-shadow: none !important;
+      will-change: auto !important;
+      scroll-behavior: auto !important;
+    }
+
+    /* Preserve clear boundaries for menus, dialogs, and overlays without box-shadow */
+    html[data-aistudio-perf="1"] .cdk-overlay-pane > *,
+    html[data-aistudio-perf="1"] [role="menu"],
+    html[data-aistudio-perf="1"] [role="listbox"],
+    html[data-aistudio-perf="1"] [role="dialog"] {
+      outline: 1px solid rgba(128, 128, 128, 0.35) !important;
+    }
+
+    /* Kill Material ink ripples */
+    html[data-aistudio-perf="1"] .mat-ripple-element,
+    html[data-aistudio-perf="1"] .mdc-button__ripple,
+    html[data-aistudio-perf="1"] .mdc-icon-button__ripple {
+      display: none !important;
+    }
+
+    /* Turn virtualization: skip offscreen render work and collapse older turns non-destructively */
+    html[data-aistudio-perf="1"] ms-chat-turn {
+      content-visibility: auto;
+      contain-intrinsic-size: auto 480px;
+      contain: layout style;
+    }
+
+    html[data-aistudio-perf="1"] ms-chat-turn[data-aistudio-perf-hidden="1"] {
+      content-visibility: hidden !important;
+      contain-intrinsic-size: 0 0 !important;
+      height: 0 !important;
+      min-height: 0 !important;
+      margin-top: 0 !important;
+      margin-bottom: 0 !important;
+      padding-top: 0 !important;
+      padding-bottom: 0 !important;
+      border-width: 0 !important;
+      overflow: hidden !important;
+      pointer-events: none !important;
+    }
+
+    /* Prompt input isolation without contain:size so autosizing still works */
+    html[data-aistudio-perf="1"] ms-prompt-input-wrapper textarea,
+    html[data-aistudio-perf="1"] ms-autosize-textarea textarea {
+      contain: layout paint style !important;
+    }
+
+    /* Minimal floating pill */
+    #${PERF_PILL_ID} {
+      position: fixed;
+      bottom: 10px;
+      left: 12px;
+      z-index: 2147483000;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 6px;
+      border-radius: 6px;
+      background: #1e1f22;
+      color: #e3e3e3;
+      border: 1px solid #3c4043;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 11px;
+      line-height: 1.2;
+      direction: ltr;
+      user-select: none;
+    }
+
+    #${PERF_PILL_ID} button {
+      background: #2b2d31;
+      color: #e3e3e3;
+      border: 1px solid #45494e;
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-size: 11px;
+      line-height: 1.2;
+      cursor: pointer;
+    }
+
+    #${PERF_PILL_ID} button:hover {
+      background: #383a40;
+    }
+
+    #${PERF_PILL_ID} button[data-active="1"] {
+      background: #1b4b36;
+      border-color: #2f7d5b;
+      color: #d7f5e6;
+    }
+
+    /* Opt-in detached zero-lag prompt overlay */
+    #${FAST_INPUT_OVERLAY_ID} {
+      position: fixed;
+      bottom: 44px;
+      left: 12px;
+      width: min(640px, calc(100vw - 24px));
+      z-index: 2147483001;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 8px;
+      background: #1e1f22;
+      color: #e3e3e3;
+      border: 1px solid #45494e;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 12px;
+      direction: ltr;
+    }
+
+    #${FAST_INPUT_OVERLAY_ID}[data-open="1"] {
+      display: flex;
+    }
+
+    #${FAST_INPUT_OVERLAY_ID} .aistudio-fast-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: #b5bac1;
+    }
+
+    #${FAST_INPUT_OVERLAY_ID} textarea {
+      width: 100%;
+      min-height: 120px;
+      max-height: 45vh;
+      resize: vertical;
+      box-sizing: border-box;
+      padding: 8px;
+      border-radius: 6px;
+      border: 1px solid #45494e;
+      background: #111214;
+      color: #f2f3f5;
+      font-size: 14px;
+      line-height: 1.5;
+      outline: none;
+      unicode-bidi: plaintext;
+      text-align: start;
+    }
+
+    #${FAST_INPUT_OVERLAY_ID} .aistudio-fast-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+
+    #${FAST_INPUT_OVERLAY_ID} button {
+      background: #2b2d31;
+      color: #e3e3e3;
+      border: 1px solid #45494e;
+      border-radius: 4px;
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    #${FAST_INPUT_OVERLAY_ID} button.aistudio-fast-primary {
+      background: #1a73e8;
+      border-color: #1a73e8;
+      color: #ffffff;
+    }
+  `;
+
   const IGNORED_TAGS = new Set([
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS',
     'VIDEO', 'AUDIO', 'IFRAME',
@@ -118,7 +300,8 @@
     'material-icons', 'material-symbols-outlined', 'material-symbols-rounded', 'material-symbols-sharp',
     'google-symbols', 'google-material-icons', 'mat-icon',
     'katex', 'MathJax', 'math-block', 'math-inline',
-    'cdk-visually-hidden', 'sr-only', 'ql-clipboard'
+    'cdk-visually-hidden', 'sr-only', 'ql-clipboard',
+    'aistudio-perf-ignore'
   ];
 
   const IGNORED_SELECTOR = [
@@ -185,11 +368,14 @@
   const styledByScript = new WeakSet();
   const preservedInsets = new WeakSet();
   const dirtyElements = new Set();
+  const pendingSettleNodes = new Set();
+  let pendingSettleFullScan = false;
   let flushScheduled = false;
   let settleTimer = null;
   let fontFallbackCss = null;
   let gmStyleInjected = false;
   let gmFontStyleInjected = false;
+  let gmPerfStyleInjected = false;
 
   function fetchArrayBuffer(url) {
     return new Promise((resolve, reject) => {
@@ -349,9 +535,15 @@
     el.style.setProperty('font-family', stack, 'important');
   }
 
+  function isPerfHiddenSubtree(el) {
+    return IS_AISTUDIO && el && el.nodeType === Node.ELEMENT_NODE &&
+      (el.hasAttribute('data-aistudio-perf-hidden') || el.closest('[data-aistudio-perf-hidden="1"]') !== null);
+  }
+
   function isIgnoredElement(el) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return true;
     if (IGNORED_TAGS.has(el.tagName)) return true;
+    if (IS_AISTUDIO && el.hasAttribute('data-aistudio-perf-hidden')) return true;
     const cl = el.classList;
     if (cl && cl.length > 0) {
       for (let i = 0; i < IGNORED_CLASSES.length; i++) {
@@ -773,7 +965,7 @@
   function applyDirectionStyles(el, targetDir, allowSplit = false) {
     if (targetDir === 'rtl' || targetDir === 'ltr') {
       if (targetDir === 'rtl' && shouldPreserveLogicalInsets(el)) {
-        if (el.style.getPropertyValue('direction') !== 'rtl' || allowSplit) {
+        if (el.style.getPropertyValue('direction') !== 'rtl' || (allowSplit && !preservedInsets.has(el))) {
           applyRtlPreservingLogicalInsets(el);
         }
       } else {
@@ -854,7 +1046,7 @@
   function processElement(el, allowSplit = false) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE || !el.isConnected) return;
     if (el.hasAttribute('data-bidi-line')) return;
-    if (isIgnoredElement(el) || el.closest(IGNORED_SELECTOR)) return;
+    if (isIgnoredElement(el) || isPerfHiddenSubtree(el) || el.closest(IGNORED_SELECTOR)) return;
 
     const tag = el.tagName;
 
@@ -1006,25 +1198,47 @@
     let depth = 0;
     while (curr && curr.nodeType === Node.ELEMENT_NODE && depth < 10) {
       if (curr.tagName === 'BODY' || curr.tagName === 'HTML') break;
+      if (isPerfHiddenSubtree(curr)) return;
       dirtyElements.add(curr);
       curr = curr.parentElement;
       depth += 1;
     }
   }
 
-  function scheduleSettleScan() {
+  function scheduleSettleScan(full = false, targetNode = null) {
+    if (full) {
+      pendingSettleFullScan = true;
+    } else if (targetNode && targetNode.nodeType === Node.ELEMENT_NODE && !isPerfHiddenSubtree(targetNode)) {
+      pendingSettleNodes.add(targetNode);
+    }
+
     if (settleTimer) clearTimeout(settleTimer);
     settleTimer = setTimeout(() => {
       settleTimer = null;
       injectStyle(document);
-      if (document.body) {
-        scanSubtree(document.body, true);
+      const doFull = pendingSettleFullScan || pendingSettleNodes.size > 25;
+      const nodes = Array.from(pendingSettleNodes);
+      pendingSettleFullScan = false;
+      pendingSettleNodes.clear();
+
+      if (doFull) {
+        if (document.body) {
+          scanSubtree(document.body, true);
+        }
+        return;
+      }
+
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (!node.isConnected || isIgnoredElement(node) || isPerfHiddenSubtree(node) || node.closest(IGNORED_SELECTOR)) {
+          continue;
+        }
+        scanSubtree(node, true);
       }
     }, 250);
   }
 
   function scheduleFlush() {
-    scheduleSettleScan();
     if (flushScheduled) return;
     flushScheduled = true;
     const flush = () => {
@@ -1052,22 +1266,37 @@
         const m = mutations[i];
         if (m.type === 'characterData') {
           const parent = m.target.parentElement;
-          if (parent && !parent.closest(IGNORED_SELECTOR)) {
+          if (parent && !isPerfHiddenSubtree(parent) && !parent.closest(IGNORED_SELECTOR)) {
             queueWithAncestors(parent);
+            scheduleSettleScan(false, parent.closest(CHAT_CONTENT_SELECTOR) || parent);
           }
         } else if (m.type === 'attributes') {
           const target = m.target;
-          if (target.nodeType === Node.ELEMENT_NODE && !target.closest(IGNORED_SELECTOR)) {
+          if (
+            target.nodeType === Node.ELEMENT_NODE &&
+            !isPerfHiddenSubtree(target) &&
+            !target.closest(IGNORED_SELECTOR)
+          ) {
             dirtyElements.add(target);
+            if (m.attributeName === 'contenteditable') {
+              scheduleSettleScan(false, target);
+            }
           }
         } else if (m.type === 'childList') {
-          if (m.target.nodeType === Node.ELEMENT_NODE && !m.target.closest(IGNORED_SELECTOR)) {
-            queueWithAncestors(m.target);
+          const target = m.target;
+          if (
+            target.nodeType === Node.ELEMENT_NODE &&
+            !isPerfHiddenSubtree(target) &&
+            !target.closest(IGNORED_SELECTOR)
+          ) {
+            queueWithAncestors(target);
+            scheduleSettleScan(false, target.closest(CHAT_CONTENT_SELECTOR) || target);
           }
           for (let j = 0; j < m.addedNodes.length; j++) {
             const added = m.addedNodes[j];
-            if (added.nodeType === Node.ELEMENT_NODE) {
+            if (added.nodeType === Node.ELEMENT_NODE && !isPerfHiddenSubtree(added) && !added.closest(IGNORED_SELECTOR)) {
               scanSubtree(added, false);
+              scheduleSettleScan(false, added);
             }
           }
         }
@@ -1441,14 +1670,495 @@
     });
   }
 
+  // Isolated Google AI Studio module: Firefox UI performance optimizations
+  function initAiStudioPerf() {
+    const PERF_STORAGE_KEY = 'aistudio_perf_enabled_v1';
+    const VISIBLE_TURNS_LIMIT = 6;
+    const SIDEBAR_BOOT_WINDOW_MS = 10000;
+
+    let perfEnabled = true;
+    try {
+      const saved = localStorage.getItem(PERF_STORAGE_KEY);
+      if (saved === '0') perfEnabled = false;
+    } catch (_err) {
+      // Ignore storage access restrictions
+    }
+
+    let showAllTurns = false;
+    let fastInputOpen = false;
+    let sidebarHandled = false;
+    let sidebarAttempts = 0;
+    let lastUserScrollAt = 0;
+    let lastHref = location.href;
+    let virtualizeScheduled = false;
+
+    let pillEl = null;
+    let perfBtn = null;
+    let turnsBtn = null;
+    let fastBtn = null;
+    let overlayEl = null;
+    let overlayTextarea = null;
+
+    function injectPerfStyle() {
+      const target = document.head || document.documentElement;
+      if (!target) return;
+      let style = document.getElementById(PERF_STYLE_ID);
+      if (style) {
+        if (document.head && style.parentElement !== document.head) {
+          document.head.appendChild(style);
+        }
+      } else {
+        style = document.createElement('style');
+        style.id = PERF_STYLE_ID;
+        style.textContent = PERF_CSS_RULES;
+        target.appendChild(style);
+      }
+
+      if (document.head && style.isConnected && !style.sheet && !gmPerfStyleInjected && typeof GM_addStyle === 'function') {
+        GM_addStyle(PERF_CSS_RULES);
+        gmPerfStyleInjected = true;
+      }
+    }
+
+    function applyPerfFlag() {
+      if (!document.documentElement) return;
+      if (perfEnabled) {
+        document.documentElement.setAttribute('data-aistudio-perf', '1');
+      } else {
+        document.documentElement.removeAttribute('data-aistudio-perf');
+      }
+      if (perfBtn) {
+        perfBtn.textContent = perfEnabled ? 'Perf: ON' : 'Perf: OFF';
+        perfBtn.setAttribute('data-active', perfEnabled ? '1' : '0');
+      }
+    }
+
+    function findSidebarCollapseButton(navbar) {
+      const candidates = [];
+      const navButtons = navbar.querySelectorAll('button, [role="button"]');
+      for (let i = 0; i < navButtons.length; i++) candidates.push(navButtons[i]);
+
+      const headerButtons = document.querySelectorAll('header button, mat-toolbar button, [role="banner"] button');
+      for (let i = 0; i < headerButtons.length; i++) candidates.push(headerButtons[i]);
+
+      for (let i = 0; i < candidates.length; i++) {
+        const btn = candidates[i];
+        if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+        const rect = btn.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+
+        const label = [
+          btn.getAttribute('aria-label') || '',
+          btn.getAttribute('title') || '',
+          btn.getAttribute('mattooltip') || ''
+        ].join(' ').toLowerCase();
+
+        const iconEl = btn.querySelector('mat-icon, .material-icons, .material-symbols-outlined, .material-symbols-rounded, .google-symbols');
+        const iconText = iconEl ? iconEl.textContent.trim().toLowerCase() : '';
+
+        if (
+          /(collapse|close|hide|toggle).*(menu|nav|sidebar)|(navigation menu|main menu)/.test(label) ||
+          iconText === 'menu_open' ||
+          iconText === 'keyboard_double_arrow_left' ||
+          (iconText === 'menu' && (btn.getAttribute('aria-expanded') === 'true' || rect.left < 120))
+        ) {
+          return btn;
+        }
+      }
+      return null;
+    }
+
+    function tryAutoCollapseSidebar() {
+      if (!perfEnabled || sidebarHandled) return;
+      if (performance.now() > SIDEBAR_BOOT_WINDOW_MS) {
+        sidebarHandled = true;
+        return;
+      }
+
+      const navbar = document.querySelector('ms-navbar, nav[aria-label*="navigation" i], mat-sidenav');
+      if (!navbar) return;
+
+      const rect = navbar.getBoundingClientRect();
+      if (rect.width <= 120 || rect.height <= 120) {
+        if (rect.width > 0 && rect.width <= 120) {
+          sidebarHandled = true;
+        }
+        return;
+      }
+
+      const btn = findSidebarCollapseButton(navbar);
+      if (!btn) return;
+
+      sidebarAttempts += 1;
+      btn.click();
+
+      setTimeout(() => {
+        const afterRect = navbar.getBoundingClientRect();
+        if (afterRect.width <= 120 || afterRect.right <= 120 || sidebarAttempts >= 3) {
+          sidebarHandled = true;
+        }
+      }, 150);
+    }
+
+    function updateTurnVirtualization() {
+      virtualizeScheduled = false;
+      const turns = document.querySelectorAll('ms-chat-turn');
+      const total = turns.length;
+      const shouldHideOlder = perfEnabled && !showAllTurns && total > VISIBLE_TURNS_LIMIT;
+      const cutoff = shouldHideOlder ? total - VISIBLE_TURNS_LIMIT : 0;
+      let hiddenCount = 0;
+
+      for (let i = 0; i < total; i++) {
+        const turn = turns[i];
+        const hide = i < cutoff;
+        const isHidden = turn.hasAttribute('data-aistudio-perf-hidden');
+        if (hide) {
+          hiddenCount += 1;
+          if (!isHidden) {
+            turn.setAttribute('data-aistudio-perf-hidden', '1');
+          }
+        } else if (isHidden) {
+          turn.removeAttribute('data-aistudio-perf-hidden');
+          scanSubtree(turn, true);
+        }
+      }
+
+      if (turnsBtn) {
+        if (!perfEnabled) {
+          turnsBtn.textContent = 'Turns: All';
+          turnsBtn.disabled = true;
+          turnsBtn.setAttribute('data-active', '0');
+        } else if (total <= VISIBLE_TURNS_LIMIT) {
+          turnsBtn.textContent = `Turns: ${total}`;
+          turnsBtn.disabled = true;
+          turnsBtn.setAttribute('data-active', '0');
+        } else if (showAllTurns) {
+          turnsBtn.textContent = `Collapse (${total - VISIBLE_TURNS_LIMIT})`;
+          turnsBtn.disabled = false;
+          turnsBtn.setAttribute('data-active', '1');
+        } else {
+          turnsBtn.textContent = `Show +${hiddenCount} older`;
+          turnsBtn.disabled = false;
+          turnsBtn.setAttribute('data-active', '0');
+        }
+      }
+    }
+
+    function scheduleTurnVirtualization() {
+      if (virtualizeScheduled) return;
+      virtualizeScheduled = true;
+      requestAnimationFrame(updateTurnVirtualization);
+    }
+
+    function findNativePromptInput() {
+      const selectors = [
+        'ms-prompt-input-wrapper textarea',
+        'ms-autosize-textarea textarea',
+        'textarea[aria-label*="prompt" i]',
+        'textarea[placeholder*="Start typing" i]',
+        'textarea[placeholder*="Type something" i]'
+      ];
+      for (let i = 0; i < selectors.length; i++) {
+        const list = document.querySelectorAll(selectors[i]);
+        for (let j = 0; j < list.length; j++) {
+          const el = list[j];
+          if (el.closest(`#${FAST_INPUT_OVERLAY_ID}`)) continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) return el;
+        }
+      }
+      const all = document.querySelectorAll('main textarea');
+      for (let i = 0; i < all.length; i++) {
+        const el = all[i];
+        if (el.closest(`#${FAST_INPUT_OVERLAY_ID}`)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 80 && rect.height > 20) return el;
+      }
+      return null;
+    }
+
+    function syncTextToNative(text) {
+      const nativeInput = findNativePromptInput();
+      if (!nativeInput) return false;
+      const proto = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+      if (proto && typeof proto.set === 'function') {
+        proto.set.call(nativeInput, text);
+      } else {
+        nativeInput.value = text;
+      }
+      nativeInput.dispatchEvent(new InputEvent('input', {
+        bubbles: true,
+        cancelable: true,
+        data: text,
+        inputType: 'insertText'
+      }));
+      nativeInput.dispatchEvent(new Event('change', { bubbles: true }));
+      processElement(nativeInput, false);
+      return true;
+    }
+
+    function findNativeRunButton() {
+      const selectors = [
+        'ms-run-button button',
+        'ms-prompt-input-wrapper button[type="submit"]',
+        'button[aria-label="Run"]',
+        'button[aria-label*="Run prompt" i]',
+        'button[aria-label*="Send" i]'
+      ];
+      for (let i = 0; i < selectors.length; i++) {
+        const btns = document.querySelectorAll(selectors[i]);
+        for (let j = 0; j < btns.length; j++) {
+          const btn = btns[j];
+          if (btn.closest(`#${FAST_INPUT_OVERLAY_ID}`) || btn.closest(`#${PERF_PILL_ID}`)) continue;
+          if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+          const rect = btn.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) return btn;
+        }
+      }
+      return null;
+    }
+
+    function ensureOverlay() {
+      if (overlayEl && overlayEl.isConnected) return;
+      if (!document.body) return;
+
+      overlayEl = document.createElement('div');
+      overlayEl.id = FAST_INPUT_OVERLAY_ID;
+      overlayEl.className = 'aistudio-perf-ignore';
+
+      const header = document.createElement('div');
+      header.className = 'aistudio-fast-header';
+
+      const title = document.createElement('span');
+      title.textContent = 'Fast Detached Input (Ctrl+Enter: Send, Esc: Sync & Close)';
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = 'Close';
+      closeBtn.addEventListener('click', () => {
+        if (overlayTextarea) syncTextToNative(overlayTextarea.value);
+        setFastInputOpen(false);
+      });
+
+      header.appendChild(title);
+      header.appendChild(closeBtn);
+
+      overlayTextarea = document.createElement('textarea');
+      overlayTextarea.setAttribute('dir', 'auto');
+      overlayTextarea.setAttribute('placeholder', 'Type here with zero UI lag...');
+      overlayTextarea.addEventListener('input', () => {
+        applyPersianFont(overlayTextarea, isPersianString(overlayTextarea.value));
+      });
+      overlayTextarea.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          syncTextToNative(overlayTextarea.value);
+          setFastInputOpen(false);
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          sendFromOverlay();
+        }
+      });
+
+      const actions = document.createElement('div');
+      actions.className = 'aistudio-fast-actions';
+
+      const syncBtn = document.createElement('button');
+      syncBtn.type = 'button';
+      syncBtn.textContent = 'Sync to Prompt';
+      syncBtn.addEventListener('click', () => {
+        syncTextToNative(overlayTextarea.value);
+      });
+
+      const sendBtn = document.createElement('button');
+      sendBtn.type = 'button';
+      sendBtn.className = 'aistudio-fast-primary';
+      sendBtn.textContent = 'Sync & Run';
+      sendBtn.addEventListener('click', () => {
+        sendFromOverlay();
+      });
+
+      actions.appendChild(syncBtn);
+      actions.appendChild(sendBtn);
+
+      overlayEl.appendChild(header);
+      overlayEl.appendChild(overlayTextarea);
+      overlayEl.appendChild(actions);
+      document.body.appendChild(overlayEl);
+    }
+
+    function sendFromOverlay() {
+      if (!overlayTextarea) return;
+      const text = overlayTextarea.value;
+      if (!syncTextToNative(text)) return;
+
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          const runBtn = findNativeRunButton();
+          if (runBtn) {
+            runBtn.click();
+            overlayTextarea.value = '';
+            applyPersianFont(overlayTextarea, false);
+            setFastInputOpen(false);
+          }
+        }, 30);
+      });
+    }
+
+    function setFastInputOpen(nextOpen) {
+      fastInputOpen = nextOpen;
+      if (fastBtn) {
+        fastBtn.setAttribute('data-active', fastInputOpen ? '1' : '0');
+      }
+      if (!fastInputOpen) {
+        if (overlayEl) overlayEl.removeAttribute('data-open');
+        return;
+      }
+      ensureOverlay();
+      if (!overlayEl || !overlayTextarea) return;
+      const nativeInput = findNativePromptInput();
+      if (nativeInput && nativeInput.value && !overlayTextarea.value) {
+        overlayTextarea.value = nativeInput.value;
+        applyPersianFont(overlayTextarea, isPersianString(overlayTextarea.value));
+      }
+      overlayEl.setAttribute('data-open', '1');
+      overlayTextarea.focus();
+    }
+
+    function ensureFloatingPill() {
+      if (!document.body) return;
+      if (pillEl && pillEl.isConnected) return;
+
+      pillEl = document.createElement('div');
+      pillEl.id = PERF_PILL_ID;
+      pillEl.className = 'aistudio-perf-ignore';
+
+      perfBtn = document.createElement('button');
+      perfBtn.type = 'button';
+      perfBtn.addEventListener('click', () => {
+        perfEnabled = !perfEnabled;
+        try {
+          localStorage.setItem(PERF_STORAGE_KEY, perfEnabled ? '1' : '0');
+        } catch (_err) {
+          // Ignore storage restrictions
+        }
+        applyPerfFlag();
+        scheduleTurnVirtualization();
+      });
+
+      turnsBtn = document.createElement('button');
+      turnsBtn.type = 'button';
+      turnsBtn.addEventListener('click', () => {
+        showAllTurns = !showAllTurns;
+        scheduleTurnVirtualization();
+      });
+
+      fastBtn = document.createElement('button');
+      fastBtn.type = 'button';
+      fastBtn.textContent = 'Fast Input';
+      fastBtn.setAttribute('data-active', fastInputOpen ? '1' : '0');
+      fastBtn.addEventListener('click', () => {
+        setFastInputOpen(!fastInputOpen);
+      });
+
+      pillEl.appendChild(perfBtn);
+      pillEl.appendChild(turnsBtn);
+      pillEl.appendChild(fastBtn);
+      document.body.appendChild(pillEl);
+
+      applyPerfFlag();
+      scheduleTurnVirtualization();
+    }
+
+    function installScrollGuards() {
+      const markUserScroll = (e) => {
+        const t = e.target;
+        if (e.type === 'keydown') {
+          if (!['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+          if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable)) return;
+        }
+        lastUserScrollAt = performance.now();
+      };
+
+      window.addEventListener('wheel', markUserScroll, { capture: true, passive: true });
+      window.addEventListener('touchmove', markUserScroll, { capture: true, passive: true });
+      window.addEventListener('keydown', markUserScroll, { capture: true, passive: true });
+
+      // Prevent wheel events inside scrollable prompt textareas from bubbling to chat scroller
+      document.addEventListener('wheel', (e) => {
+        if (!perfEnabled) return;
+        const t = e.target;
+        if (!t || t.nodeType !== Node.ELEMENT_NODE) return;
+        if (t.tagName === 'TEXTAREA' && t.closest('ms-prompt-input-wrapper, ms-autosize-textarea')) {
+          if (t.scrollHeight > t.clientHeight) {
+            e.stopPropagation();
+          }
+        }
+      }, { capture: true, passive: true });
+
+      const origScrollIntoView = Element.prototype.scrollIntoView;
+      if (typeof origScrollIntoView === 'function') {
+        Element.prototype.scrollIntoView = function (...args) {
+          if (
+            perfEnabled &&
+            performance.now() - lastUserScrollAt < 1200 &&
+            this instanceof Element &&
+            this.closest('ms-chat-turn, ms-autoscroll-container, .chat-session-content') &&
+            !this.closest('.cdk-overlay-container, ms-navbar')
+          ) {
+            return;
+          }
+          return origScrollIntoView.apply(this, args);
+        };
+      }
+    }
+
+    function onDomReady() {
+      injectPerfStyle();
+      applyPerfFlag();
+      ensureFloatingPill();
+      tryAutoCollapseSidebar();
+      scheduleTurnVirtualization();
+    }
+
+    injectPerfStyle();
+    applyPerfFlag();
+    installScrollGuards();
+
+    if (document.body) {
+      onDomReady();
+    } else {
+      document.addEventListener('DOMContentLoaded', onDomReady, { once: true });
+    }
+
+    const perfObserver = new MutationObserver(() => {
+      if (location.href !== lastHref) {
+        lastHref = location.href;
+        showAllTurns = false;
+      }
+      injectPerfStyle();
+      ensureFloatingPill();
+      tryAutoCollapseSidebar();
+      scheduleTurnVirtualization();
+    });
+
+    perfObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true
+    });
+  }
+
   function init() {
     if (!document.documentElement) return;
     loadVazirmatnFont();
     observeRoot(document);
     scanSubtree(document.documentElement, true);
 
-    if (location.hostname === 'aistudio.google.com') {
+    if (IS_AISTUDIO) {
       initRunSettingsGuard();
+      initAiStudioPerf();
     }
 
     document.addEventListener('change', (e) => {
@@ -1460,6 +2170,7 @@
     document.addEventListener('input', (e) => {
       let target = e.target;
       if (!target || target.nodeType !== Node.ELEMENT_NODE) return;
+      if (IS_AISTUDIO && target.closest(`#${FAST_INPUT_OVERLAY_ID}`)) return;
       if (target.isContentEditable) {
         while (target.parentElement && target.parentElement.isContentEditable) {
           target = target.parentElement;
