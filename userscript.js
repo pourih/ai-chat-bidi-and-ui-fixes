@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Auto RTL/LTR BiDi, Vazirmatn & AI Studio UI Fixes
 // @namespace    bidi-auto-direction-fix
-// @version      3.0.1
+// @version      3.0.2
 // @description  First-strong-letter BiDi directionality, Vazirmatn font strictly for Persian text, AI Studio Run settings guard, and Firefox UI performance optimizations for Google AI Studio.
 // @match        https://aistudio.google.com/*
 // @match        https://gemini.google.com/*
@@ -1608,11 +1608,37 @@
     let sidebarAttempts = 0;
     let lastUserScrollAt = 0;
     let lastHref = location.href;
+    let lastTurnCount = 0;
     let virtualizeScheduled = false;
+    let heightResetTimer = null;
 
     let pillEl = null;
     let perfBtn = null;
     let turnsBtn = null;
+
+    function resetPromptHeightIfEmpty() {
+      const inputs = document.querySelectorAll(
+        'ms-prompt-box textarea, ms-prompt-input-wrapper textarea, textarea[formcontrolname="promptText"]'
+      );
+      for (let i = 0; i < inputs.length; i++) {
+        const el = inputs[i];
+        if (el.value !== '') continue;
+        const h = parseFloat(el.style.height);
+        const minH = parseFloat(el.style.minHeight) || 21;
+        if (!Number.isNaN(h) && h > minH + 4) {
+          el.style.height = el.style.minHeight || 'auto';
+        }
+      }
+    }
+
+    function schedulePromptHeightReset() {
+      requestAnimationFrame(resetPromptHeightIfEmpty);
+      if (heightResetTimer) clearTimeout(heightResetTimer);
+      heightResetTimer = setTimeout(() => {
+        heightResetTimer = null;
+        resetPromptHeightIfEmpty();
+      }, 120);
+    }
 
     function injectPerfStyle() {
       const target = document.head || document.documentElement;
@@ -1719,6 +1745,12 @@
       virtualizeScheduled = false;
       const turns = document.querySelectorAll('ms-chat-turn');
       const total = turns.length;
+
+      if (total !== lastTurnCount) {
+        lastTurnCount = total;
+        schedulePromptHeightReset();
+      }
+
       const shouldHideOlder = perfEnabled && !showAllTurns && total > VISIBLE_TURNS_LIMIT;
       const cutoff = shouldHideOlder ? total - VISIBLE_TURNS_LIMIT : 0;
       let hiddenCount = 0;
@@ -1826,6 +1858,30 @@
           }
         }
       }, { capture: true, passive: true });
+
+      // Keep empty prompt textarea collapsed after send or manual clear
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.shiftKey) return;
+        const t = e.target;
+        if (t && t.tagName === 'TEXTAREA' && t.closest('ms-prompt-box, ms-prompt-input-wrapper')) {
+          schedulePromptHeightReset();
+        }
+      }, true);
+
+      document.addEventListener('click', (e) => {
+        const t = e.target;
+        if (!t || t.nodeType !== Node.ELEMENT_NODE) return;
+        if (t.closest('ms-prompt-box button, ms-prompt-input-wrapper button, ms-run-button button')) {
+          schedulePromptHeightReset();
+        }
+      }, true);
+
+      document.addEventListener('input', (e) => {
+        const t = e.target;
+        if (t && t.tagName === 'TEXTAREA' && t.value === '' && t.closest('ms-prompt-box, ms-prompt-input-wrapper')) {
+          schedulePromptHeightReset();
+        }
+      }, true);
 
       const origScrollIntoView = Element.prototype.scrollIntoView;
       if (typeof origScrollIntoView === 'function') {
